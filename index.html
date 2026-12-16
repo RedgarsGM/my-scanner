@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Сканер чеков</title>
-  <script src="https://cloudflare.com"></script>
+  <script src="https://unpkg.com"></script>
   <style>
     body { font-family: sans-serif; max-width: 500px; margin: 0 auto; padding: 15px; text-align: center; }
     #reader { width: 100%; min-height: 250px; border-radius: 8px; overflow: hidden; background: #111; margin-top: 10px; }
@@ -23,14 +23,12 @@
 
   <h3>Сканер чеков</h3>
 
-  <!-- Блок настройки ссылки (показывается, если ссылка еще не сохранена) -->
   <div id="setup-box">
     <p style="font-size: 14px; color: #555;">Вставьте URL веб-приложения Google Apps Script (один раз):</p>
-    <input type="text" id="script-url-input" placeholder="https://google.com">
+    <input type="text" id="script-url-input" placeholder="https://google.com...">
     <button onclick="saveUrl()">Сохранить ссылку</button>
   </div>
 
-  <!-- Основной блок сканера -->
   <div id="scanner-box" class="hidden">
     <button id="start-btn" onclick="startScanner()">Включить камеру</button>
     <div id="reader"></div>
@@ -49,10 +47,16 @@
     let html5QrCode;
     let isProcessing = false;
 
-    // Проверяем при открытии, сохранена ли уже ссылка
+    // Резервная загрузка библиотеки, если unpkg заблокирован или медленно отвечает
+    if (typeof Html5Qrcode === "undefined") {
+      const s = document.createElement("script");
+      s.src = "https://cdnjs.cloudflare." + "com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js";
+      document.head.appendChild(s);
+    }
+
     function init() {
       const savedUrl = localStorage.getItem(STORAGE_KEY);
-      if (savedUrl && savedUrl.startsWith("http")) {
+      if (savedUrl && savedUrl.startsWith("https://")) {
         setupBox.classList.add("hidden");
         scannerBox.classList.remove("hidden");
       } else {
@@ -63,8 +67,8 @@
 
     function saveUrl() {
       const val = urlInput.value.trim();
-      if (!val.startsWith("https://google.com")) {
-        alert("Пожалуйста, вставьте корректную ссылку, начинающуюся с https://google.com");
+      if (!val.startsWith("https://") || !val.includes("google")) {
+        alert("Вставьте ссылку веб-приложения Google Apps Script (начинается на https://google.com...)");
         return;
       }
       localStorage.setItem(STORAGE_KEY, val);
@@ -82,7 +86,7 @@
     function startScanner() {
       if (typeof Html5Qrcode === "undefined") {
         statusEl.className = "error";
-        statusEl.innerText = "Ошибка: библиотека сканера не загрузилась. Проверьте интернет.";
+        statusEl.innerText = "Библиотека сканера еще загружается. Подождите 2 секунды и нажмите снова.";
         return;
       }
 
