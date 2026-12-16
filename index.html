@@ -4,35 +4,116 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Сканер чеков</title>
-  <script src="https://unpkg.com"></script>
+  <script src="https://cloudflare.com"></script>
   <style>
     body { font-family: sans-serif; max-width: 500px; margin: 0 auto; padding: 15px; text-align: center; }
-    #reader { width: 100%; border-radius: 8px; overflow: hidden; background: #000; }
-    #status { margin-top: 15px; padding: 12px; border-radius: 6px; font-weight: bold; }
+    #reader { width: 100%; min-height: 250px; border-radius: 8px; overflow: hidden; background: #111; margin-top: 10px; }
+    button { background: #007bff; color: white; border: none; padding: 14px 20px; font-size: 16px; border-radius: 8px; cursor: pointer; width: 100%; margin-top: 10px; }
+    button:active { background: #0056b3; }
+    .btn-secondary { background: #6c757d; font-size: 13px; padding: 8px 12px; width: auto; margin-top: 20px; }
+    input { width: 100%; padding: 12px; margin-top: 10px; border: 1px solid #ccc; border-radius: 8px; box-sizing: border-box; font-size: 14px; }
+    #status { margin-top: 15px; padding: 12px; border-radius: 6px; font-weight: bold; word-break: break-word; }
     .loading { background: #fff3cd; color: #856404; }
     .success { background: #d4edda; color: #155724; }
     .error { background: #f8d7da; color: #721c24; }
+    .hidden { display: none; }
   </style>
 </head>
 <body>
 
   <h3>Сканер чеков</h3>
-  <div id="reader"></div>
-  <div id="status">Наведите камеру на QR-код чека</div>
+
+  <!-- Блок настройки ссылки (показывается, если ссылка еще не сохранена) -->
+  <div id="setup-box">
+    <p style="font-size: 14px; color: #555;">Вставьте URL веб-приложения Google Apps Script (один раз):</p>
+    <input type="text" id="script-url-input" placeholder="https://google.com">
+    <button onclick="saveUrl()">Сохранить ссылку</button>
+  </div>
+
+  <!-- Основной блок сканера -->
+  <div id="scanner-box" class="hidden">
+    <button id="start-btn" onclick="startScanner()">Включить камеру</button>
+    <div id="reader"></div>
+    <div id="status">Нажмите кнопку выше для запуска камеры</div>
+    <button class="btn-secondary" onclick="resetUrl()">Изменить ссылку на таблицу</button>
+  </div>
 
   <script>
-    const GOOGLE_SCRIPT_URL = "ВСТАВЬТЕ_СЮДА_URL_ВЕБ_ПРИЛОЖЕНИЯ";
+    const STORAGE_KEY = "google_script_receipt_url";
+    const setupBox = document.getElementById("setup-box");
+    const scannerBox = document.getElementById("scanner-box");
+    const urlInput = document.getElementById("script-url-input");
     const statusEl = document.getElementById("status");
+    const startBtn = document.getElementById("start-btn");
+
+    let html5QrCode;
     let isProcessing = false;
+
+    // Проверяем при открытии, сохранена ли уже ссылка
+    function init() {
+      const savedUrl = localStorage.getItem(STORAGE_KEY);
+      if (savedUrl && savedUrl.startsWith("http")) {
+        setupBox.classList.add("hidden");
+        scannerBox.classList.remove("hidden");
+      } else {
+        setupBox.classList.remove("hidden");
+        scannerBox.classList.add("hidden");
+      }
+    }
+
+    function saveUrl() {
+      const val = urlInput.value.trim();
+      if (!val.startsWith("https://google.com")) {
+        alert("Пожалуйста, вставьте корректную ссылку, начинающуюся с https://google.com");
+        return;
+      }
+      localStorage.setItem(STORAGE_KEY, val);
+      init();
+    }
+
+    function resetUrl() {
+      if (confirm("Сбросить сохраненную ссылку на Google Таблицу?")) {
+        localStorage.removeItem(STORAGE_KEY);
+        urlInput.value = "";
+        init();
+      }
+    }
+
+    function startScanner() {
+      if (typeof Html5Qrcode === "undefined") {
+        statusEl.className = "error";
+        statusEl.innerText = "Ошибка: библиотека сканера не загрузилась. Проверьте интернет.";
+        return;
+      }
+
+      statusEl.className = "loading";
+      statusEl.innerText = "Запрашиваю доступ к камере...";
+      startBtn.style.display = "none";
+
+      html5QrCode = new Html5Qrcode("reader");
+      html5QrCode.start(
+        { facingMode: "environment" },
+        { fps: 10, qrbox: { width: 250, height: 250 } },
+        onScanSuccess
+      ).then(() => {
+        statusEl.className = "";
+        statusEl.innerText = "Наведите камеру на QR-код чека";
+      }).catch(err => {
+        startBtn.style.display = "block";
+        statusEl.className = "error";
+        statusEl.innerText = "Не удалось включить камеру: " + err;
+      });
+    }
 
     function onScanSuccess(decodedText) {
       if (isProcessing) return;
       isProcessing = true;
 
+      const scriptUrl = localStorage.getItem(STORAGE_KEY);
       statusEl.className = "loading";
       statusEl.innerText = "Чек считан. Загружаю товары в таблицу...";
 
-      fetch(GOOGLE_SCRIPT_URL, {
+      fetch(scriptUrl, {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify({ qr: decodedText })
@@ -56,15 +137,7 @@
       });
     }
 
-    const html5QrCode = new Html5Qrcode("reader");
-    html5QrCode.start(
-      { facingMode: "environment" },
-      { fps: 10, qrbox: { width: 250, height: 250 } },
-      onScanSuccess
-    ).catch(err => {
-      statusEl.className = "error";
-      statusEl.innerText = "Ошибка камеры: " + err;
-    });
+    init();
   </script>
 
 </body>
