@@ -4,17 +4,22 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Сканер чеков</title>
-  <script src="https://unpkg.com"></script>
+  <script src="https://cloudflare.com"></script>
+  <script src="https://cloudflare.com"></script>
   <style>
     body { font-family: sans-serif; max-width: 500px; margin: 0 auto; padding: 15px; text-align: center; }
     #reader { width: 100%; min-height: 250px; border-radius: 8px; overflow: hidden; background: #111; margin-top: 10px; }
-    button { background: #007bff; color: white; border: none; padding: 14px 20px; font-size: 16px; border-radius: 8px; cursor: pointer; width: 100%; margin-top: 10px; }
-    button:active { background: #0056b3; }
-    .btn-secondary { background: #6c757d; font-size: 13px; padding: 8px 12px; width: auto; margin-top: 20px; }
-    input { width: 100%; padding: 12px; margin-top: 10px; border: 1px solid #ccc; border-radius: 8px; box-sizing: border-box; font-size: 14px; }
+    button, .file-btn { display: block; background: #007bff; color: white; border: none; padding: 14px 20px; font-size: 16px; border-radius: 8px; cursor: pointer; width: 100%; margin-top: 10px; box-sizing: border-box; text-decoration: none; }
+    button:active, .file-btn:active { background: #0056b3; }
+    .file-btn { background: #28a745; }
+    .file-btn:active { background: #1e7e34; }
+    .btn-secondary { background: #6c757d; font-size: 13px; padding: 8px 12px; width: auto; margin: 20px auto 0; }
+    input[type="text"] { width: 100%; padding: 12px; margin-top: 10px; border: 1px solid #ccc; border-radius: 8px; box-sizing: border-box; font-size: 14px; }
+    input[type="file"] { display: none; }
     #status { margin-top: 15px; padding: 12px; border-radius: 6px; font-weight: bold; word-break: break-word; }
     .loading { background: #fff3cd; color: #856404; }
     .success { background: #d4edda; color: #155724; }
+    .warning { background: #ffe5d0; color: #984c0c; border: 1px solid #feb272; }
     .error { background: #f8d7da; color: #721c24; }
     .hidden { display: none; }
   </style>
@@ -31,8 +36,12 @@
 
   <div id="scanner-box" class="hidden">
     <button id="start-btn" onclick="startScanner()">Включить камеру</button>
+    
+    <label for="file-input" class="file-btn">Загрузить файл чека (Фото / PDF)</label>
+    <input type="file" id="file-input" accept="image/*,application/pdf" onchange="handleFileUpload(event)">
+
     <div id="reader"></div>
-    <div id="status">Нажмите кнопку выше для запуска камеры</div>
+    <div id="status">Выберите камеру или загрузите файл чека</div>
     <button class="btn-secondary" onclick="resetUrl()">Изменить ссылку на таблицу</button>
   </div>
 
@@ -45,13 +54,11 @@
     const startBtn = document.getElementById("start-btn");
 
     let html5QrCode;
+    let isCameraRunning = false;
     let isProcessing = false;
 
-    // Резервная загрузка библиотеки, если unpkg заблокирован или медленно отвечает
-    if (typeof Html5Qrcode === "undefined") {
-      const s = document.createElement("script");
-      s.src = "https://cdnjs.cloudflare." + "com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js";
-      document.head.appendChild(s);
+    if (typeof pdfjsLib !== "undefined") {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cloudflare.com";
     }
 
     function init() {
@@ -83,10 +90,17 @@
       }
     }
 
+    function getQrInstance() {
+      if (!html5QrCode) {
+        html5QrCode = new Html5Qrcode("reader");
+      }
+      return html5QrCode;
+    }
+
     function startScanner() {
       if (typeof Html5Qrcode === "undefined") {
         statusEl.className = "error";
-        statusEl.innerText = "Библиотека сканера еще загружается. Подождите 2 секунды и нажмите снова.";
+        statusEl.innerText = "Библиотека сканера не загрузилась. Проверьте интернет и обновите страницу.";
         return;
       }
 
@@ -94,12 +108,13 @@
       statusEl.innerText = "Запрашиваю доступ к камере...";
       startBtn.style.display = "none";
 
-      html5QrCode = new Html5Qrcode("reader");
-      html5QrCode.start(
+      const qr = getQrInstance();
+      qr.start(
         { facingMode: "environment" },
         { fps: 10, qrbox: { width: 250, height: 250 } },
         onScanSuccess
       ).then(() => {
+        isCameraRunning = true;
         statusEl.className = "";
         statusEl.innerText = "Наведите камеру на QR-код чека";
       }).catch(err => {
@@ -109,13 +124,72 @@
       });
     }
 
+    async function handleFileUpload(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+
+      if (isCameraRunning && html5QrCode) {
+        try {
+          await html5QrCode.stop();
+          isCameraRunning = false;
+          startBtn.style.display = "block";
+        } catch (e) {}
+      }
+
+      statusEl.className = "loading";
+      statusEl.innerText = "Ищу QR-код в файле...";
+
+      try {
+        let imageFileToScan = file;
+
+        if (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")) {
+          if (typeof pdfjsLib === "undefined") {
+            throw new Error("Модуль PDF не загрузился. Проверьте интернет.");
+          }
+          imageFileToScan = await convertPdfPageToImage(file);
+        }
+
+        const qr = getQrInstance();
+        const decodedText = await qr.scanFile(imageFileToScan, true);
+        
+        isProcessing = false;
+        onScanSuccess(decodedText);
+
+      } catch (err) {
+        statusEl.className = "error";
+        statusEl.innerText = "Не удалось найти QR-код в файле. Попробуйте сделать скриншот чека крупнее.";
+      } finally {
+        event.target.value = "";
+      }
+    }
+
+    async function convertPdfPageToImage(pdfFile) {
+      const arrayBuffer = await pdfFile.arrayBuffer();
+      const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+      const page = await pdf.getPage(1);
+
+      const viewport = page.getViewport({ scale: 2.5 });
+      const canvas = document.createElement("canvas");
+      const context = canvas.getContext("2d");
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+
+      await page.render({ canvasContext: context, viewport: viewport }).promise;
+
+      return new Promise((resolve) => {
+        canvas.toBlob((blob) => {
+          resolve(new File([blob], "receipt_page.png", { type: "image/png" }));
+        }, "image/png");
+      });
+    }
+
     function onScanSuccess(decodedText) {
       if (isProcessing) return;
       isProcessing = true;
 
       const scriptUrl = localStorage.getItem(STORAGE_KEY);
       statusEl.className = "loading";
-      statusEl.innerText = "Чек считан. Загружаю товары в таблицу...";
+      statusEl.innerText = "Чек считан. Проверяю и загружаю товары...";
 
       fetch(scriptUrl, {
         method: "POST",
@@ -127,6 +201,9 @@
         if (data.status === "ok") {
           statusEl.className = "success";
           statusEl.innerText = `Готово! ${data.shop}: добавлено ${data.count} поз. на ${data.total} ₽`;
+        } else if (data.status === "duplicate") {
+          statusEl.className = "warning";
+          statusEl.innerText = "⚠️ " + data.message;
         } else {
           statusEl.className = "error";
           statusEl.innerText = "Ошибка: " + data.message;
