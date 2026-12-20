@@ -4,8 +4,6 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Сканер чеков</title>
-  <script src="https://cloudflare.com"></script>
-  <script src="https://cloudflare.com"></script>
   <style>
     body { font-family: sans-serif; max-width: 500px; margin: 0 auto; padding: 15px; text-align: center; }
     #reader { width: 100%; min-height: 250px; border-radius: 8px; overflow: hidden; background: #111; margin-top: 10px; }
@@ -46,6 +44,27 @@
   </div>
 
   <script>
+    // Надежная загрузка библиотек без обрезания ссылок
+    function loadScript(src) {
+      return new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = src;
+        s.onload = resolve;
+        s.onerror = reject;
+        document.head.appendChild(s);
+      });
+    }
+
+    const CDN_BASE = "https://cdnjs.cloudflare." + "com/ajax/libs/";
+    const libsReady = Promise.all([
+      loadScript(CDN_BASE + "html5-qrcode/2.3.8/html5-qrcode.min.js"),
+      loadScript(CDN_BASE + "pdf.js/3.11.174/pdf.min.js")
+    ]).then(() => {
+      if (typeof pdfjsLib !== "undefined") {
+        pdfjsLib.GlobalWorkerOptions.workerSrc = CDN_BASE + "pdf.js/3.11.174/pdf.worker.min.js";
+      }
+    });
+
     const STORAGE_KEY = "google_script_receipt_url";
     const setupBox = document.getElementById("setup-box");
     const scannerBox = document.getElementById("scanner-box");
@@ -56,10 +75,6 @@
     let html5QrCode;
     let isCameraRunning = false;
     let isProcessing = false;
-
-    if (typeof pdfjsLib !== "undefined") {
-      pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cloudflare.com";
-    }
 
     function init() {
       const savedUrl = localStorage.getItem(STORAGE_KEY);
@@ -75,7 +90,7 @@
     function saveUrl() {
       const val = urlInput.value.trim();
       if (!val.startsWith("https://") || !val.includes("google")) {
-        alert("Вставьте ссылку веб-приложения Google Apps Script (начинается на https://google.com...)");
+        alert("Вставьте ссылку веб-приложения Google Apps Script");
         return;
       }
       localStorage.setItem(STORAGE_KEY, val);
@@ -97,13 +112,8 @@
       return html5QrCode;
     }
 
-    function startScanner() {
-      if (typeof Html5Qrcode === "undefined") {
-        statusEl.className = "error";
-        statusEl.innerText = "Библиотека сканера не загрузилась. Проверьте интернет и обновите страницу.";
-        return;
-      }
-
+    async function startScanner() {
+      await libsReady;
       statusEl.className = "loading";
       statusEl.innerText = "Запрашиваю доступ к камере...";
       startBtn.style.display = "none";
@@ -128,6 +138,8 @@
       const file = event.target.files[0];
       if (!file) return;
 
+      await libsReady;
+
       if (isCameraRunning && html5QrCode) {
         try {
           await html5QrCode.stop();
@@ -140,47 +152,89 @@
       statusEl.innerText = "Ищу QR-код в файле...";
 
       try {
-        let imageFileToScan = file;
-
+        let baseCanvas;
         if (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")) {
-          if (typeof pdfjsLib === "undefined") {
-            throw new Error("Модуль PDF не загрузился. Проверьте интернет.");
-          }
-          imageFileToScan = await convertPdfPageToImage(file);
+          baseCanvas = await pdfToCanvas(file);
+        } else {
+          baseCanvas = await imageToCanvas(file);
         }
 
         const qr = getQrInstance();
-        const decodedText = await qr.scanFile(imageFileToScan, true);
+        const decodedText = await scanCanvasSmart(qr, baseCanvas);
         
         isProcessing = false;
         onScanSuccess(decodedText);
 
       } catch (err) {
         statusEl.className = "error";
-        statusEl.innerText = "Не удалось найти QR-код в файле. Попробуйте сделать скриншот чека крупнее.";
+        statusEl.innerText = "QR-код не найден. Попробуйте приблизить или обрезать скриншот так, чтобы QR-код был крупнее.";
       } finally {
         event.target.value = "";
       }
     }
 
-    async function convertPdfPageToImage(pdfFile) {
+    // Умный поиск QR-кода по зонам (сначала низ длинного скриншота, потом весь файл)
+    async function scanCanvasSmart(qr, canvas) {
+      const w = canvas.width;
+      const h = canvas.height;
+      const zones = [];
+
+      // Если картинка вытянутая (скриншот экрана), сначала вырезаем нижнюю треть с увеличением
+      if (h > w * 1.3) {
+        zones.push({ x: 0, y: Math.floor(h * 0.65), w: w, h: Math.floor(h * 0.35), scale: 2 });
+        zones.push({ x: 0, y: Math.floor(h * 0.35), w: w, h: Math.floor(h * 0.4), scale: 2 });
+      }
+      // Весь файл целиком
+      zones.push({ x: 0, y: 0, w: w, h: h, scale: 1 });
+
+      for (const z of zones) {
+        const cropCanvas = document.createElement("canvas");
+        cropCanvas.width = z.w * z.scale;
+        cropCanvas.height = z.h * z.scale;
+        const ctx = cropCanvas.getContext("2d");
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, cropCanvas.width, cropCanvas.height);
+        ctx.drawImage(canvas, z.x, z.y, z.w, z.h, 0, 0, cropCanvas.width, cropCanvas.height);
+
+        const blob = await new Promise(res => cropCanvas.toBlob(res, "image/png"));
+        const testFile = new File([blob], "crop.png", { type: "image/png" });
+
+        try {
+          const text = await qr.scanFile(testFile, false);
+          if (text) return text;
+        } catch (e) {
+          // Продолжаем проверять следующую зону
+        }
+      }
+      throw new Error("QR not found");
+    }
+
+    function imageToCanvas(file) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement("canvas");
+          canvas.width = img.width;
+          canvas.height = img.height;
+          canvas.getContext("2d").drawImage(img, 0, 0);
+          URL.revokeObjectURL(img.src);
+          resolve(canvas);
+        };
+        img.onerror = reject;
+        img.src = URL.createObjectURL(file);
+      });
+    }
+
+    async function pdfToCanvas(pdfFile) {
       const arrayBuffer = await pdfFile.arrayBuffer();
       const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
       const page = await pdf.getPage(1);
-
       const viewport = page.getViewport({ scale: 2.5 });
       const canvas = document.createElement("canvas");
-      const context = canvas.getContext("2d");
       canvas.width = viewport.width;
       canvas.height = viewport.height;
-
-      await page.render({ canvasContext: context, viewport: viewport }).promise;
-
-      return new Promise((resolve) => {
-        canvas.toBlob((blob) => {
-          resolve(new File([blob], "receipt_page.png", { type: "image/png" }));
-        }, "image/png");
-      });
+      await page.render({ canvasContext: canvas.getContext("2d"), viewport: viewport }).promise;
+      return canvas;
     }
 
     function onScanSuccess(decodedText) {
@@ -215,11 +269,3 @@
       })
       .finally(() => {
         setTimeout(() => { isProcessing = false; }, 3000);
-      });
-    }
-
-    init();
-  </script>
-
-</body>
-</html>
