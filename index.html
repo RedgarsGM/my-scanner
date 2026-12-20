@@ -9,6 +9,7 @@
     #reader { width: 100%; min-height: 250px; border-radius: 8px; overflow: hidden; background: #111; margin-top: 10px; }
     button, .file-btn { display: block; background: #007bff; color: white; border: none; padding: 14px 20px; font-size: 16px; border-radius: 8px; cursor: pointer; width: 100%; margin-top: 10px; box-sizing: border-box; text-decoration: none; }
     .file-btn { background: #28a745; }
+    .copy-btn { background: #17a2b8; margin-top: 10px; }
     .btn-secondary { background: #6c757d; font-size: 13px; padding: 8px 12px; width: auto; margin: 20px auto 0; }
     input[type="text"] { width: 100%; padding: 12px; margin-top: 10px; border: 1px solid #ccc; border-radius: 8px; box-sizing: border-box; font-size: 14px; }
     input[type="file"] { display: none; }
@@ -33,6 +34,7 @@
     <input type="file" id="file-input" accept="image/*,application/pdf" onchange="handleFileUpload(event)">
     <div id="reader"></div>
     <div id="status">Выберите камеру или загрузите файл чека</div>
+    <button id="copy-btn" class="copy-btn hidden" onclick="copyLastQr()">📋 Скопировать QR</button>
     <button class="btn-secondary" onclick="resetUrl()">Изменить ссылку на таблицу</button>
   </div>
 
@@ -41,24 +43,18 @@
       const s = document.createElement("script");
       s.src = src; s.onload = res; s.onerror = rej; document.head.appendChild(s);
     });
-
     const loadWithFallback = (u1, u2) => loadScript(u1).catch(() => loadScript(u2));
-
-    const H = "https://";
-    const C1 = H + "cdnjs.cloudflare." + "com/ajax/libs/";
-    const C2 = H + "cdn.jsdelivr." + "net/npm/";
+    const H = "https://", C1 = H + "cdnjs.cloudflare." + "com/ajax/libs/", C2 = H + "cdn.jsdelivr." + "net/npm/";
 
     const libsReady = Promise.all([
       loadWithFallback(C1 + "html5-qrcode/2.3.8/html5-qrcode.min.js", C2 + "html5-qrcode@2.3.8/html5-qrcode.min.js"),
       loadWithFallback(C1 + "pdf.js/3.11.174/pdf.min.js", C2 + "pdfjs-dist@3.11.174/build/pdf.min.js")
     ]).then(() => {
-      if (window.pdfjsLib) {
-        pdfjsLib.GlobalWorkerOptions.workerSrc = C1 + "pdf.js/3.11.174/pdf.worker.min.js";
-      }
+      if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = C1 + "pdf.js/3.11.174/pdf.worker.min.js";
     });
 
     const KEY = "google_script_receipt_url", $ = id => document.getElementById(id);
-    let qrInst, camOn = false, busy = false;
+    let qrInst, camOn = false, busy = false, lastQrText = "";
 
     function init() {
       const url = localStorage.getItem(KEY);
@@ -136,6 +132,10 @@
 
     function onScanSuccess(qrText) {
       if (busy) return; busy = true;
+      lastQrText = qrText;
+      $("copy-btn").classList.remove("hidden");
+      $("copy-btn").innerText = "📋 Скопировать QR";
+
       setStatus("loading", "Чек считан. Проверяю и загружаю товары...");
       fetch(localStorage.getItem(KEY), {
         method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" },
@@ -149,6 +149,14 @@
       })
       .catch(e => setStatus("error", "Ошибка сети: " + e))
       .finally(() => setTimeout(() => { busy = false; }, 3000));
+    }
+
+    function copyLastQr() {
+      if (!lastQrText) return;
+      navigator.clipboard.writeText(lastQrText).then(() => {
+        $("copy-btn").innerText = "✅ Строка QR скопирована!";
+        setTimeout(() => { $("copy-btn").innerText = "📋 Скопировать QR"; }, 2500);
+      }).catch(() => prompt("Скопируйте строку QR вручную:", lastQrText));
     }
 
     function setStatus(cls, txt) { const el = $("status"); el.className = cls; el.innerText = txt; }
