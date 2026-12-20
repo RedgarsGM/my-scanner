@@ -41,12 +41,20 @@
       const s = document.createElement("script");
       s.src = src; s.onload = res; s.onerror = rej; document.head.appendChild(s);
     });
-    const CDN = "https://cloudflare.com";
+
+    const loadWithFallback = (u1, u2) => loadScript(u1).catch(() => loadScript(u2));
+
+    const H = "https://";
+    const C1 = H + "cdnjs.cloudflare." + "com/ajax/libs/";
+    const C2 = H + "cdn.jsdelivr." + "net/npm/";
+
     const libsReady = Promise.all([
-      loadScript(CDN + "html5-qrcode/2.3.8/html5-qrcode.min.js"),
-      loadScript(CDN + "pdf.js/3.11.174/pdf.min.js")
+      loadWithFallback(C1 + "html5-qrcode/2.3.8/html5-qrcode.min.js", C2 + "html5-qrcode@2.3.8/html5-qrcode.min.js"),
+      loadWithFallback(C1 + "pdf.js/3.11.174/pdf.min.js", C2 + "pdfjs-dist@3.11.174/build/pdf.min.js")
     ]).then(() => {
-      if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = CDN + "pdf.js/3.11.174/pdf.worker.min.js";
+      if (window.pdfjsLib) {
+        pdfjsLib.GlobalWorkerOptions.workerSrc = C1 + "pdf.js/3.11.174/pdf.worker.min.js";
+      }
     });
 
     const KEY = "google_script_receipt_url", $ = id => document.getElementById(id);
@@ -148,4 +156,3 @@
   </script>
 </body>
 </html>
-
