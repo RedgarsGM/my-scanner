@@ -8,9 +8,7 @@
     body { font-family: sans-serif; max-width: 500px; margin: 0 auto; padding: 15px; text-align: center; }
     #reader { width: 100%; min-height: 250px; border-radius: 8px; overflow: hidden; background: #111; margin-top: 10px; }
     button, .file-btn { display: block; background: #007bff; color: white; border: none; padding: 14px 20px; font-size: 16px; border-radius: 8px; cursor: pointer; width: 100%; margin-top: 10px; box-sizing: border-box; text-decoration: none; }
-    button:active, .file-btn:active { background: #0056b3; }
     .file-btn { background: #28a745; }
-    .file-btn:active { background: #1e7e34; }
     .btn-secondary { background: #6c757d; font-size: 13px; padding: 8px 12px; width: auto; margin: 20px auto 0; }
     input[type="text"] { width: 100%; padding: 12px; margin-top: 10px; border: 1px solid #ccc; border-radius: 8px; box-sizing: border-box; font-size: 14px; }
     input[type="file"] { display: none; }
@@ -23,249 +21,131 @@
   </style>
 </head>
 <body>
-
   <h3>Сканер чеков</h3>
-
   <div id="setup-box">
     <p style="font-size: 14px; color: #555;">Вставьте URL веб-приложения Google Apps Script (один раз):</p>
     <input type="text" id="script-url-input" placeholder="https://google.com...">
     <button onclick="saveUrl()">Сохранить ссылку</button>
   </div>
-
   <div id="scanner-box" class="hidden">
     <button id="start-btn" onclick="startScanner()">Включить камеру</button>
-    
     <label for="file-input" class="file-btn">Загрузить файл чека (Фото / PDF)</label>
     <input type="file" id="file-input" accept="image/*,application/pdf" onchange="handleFileUpload(event)">
-
     <div id="reader"></div>
     <div id="status">Выберите камеру или загрузите файл чека</div>
     <button class="btn-secondary" onclick="resetUrl()">Изменить ссылку на таблицу</button>
   </div>
 
   <script>
-    // Надежная загрузка библиотек без обрезания ссылок
-    function loadScript(src) {
-      return new Promise((resolve, reject) => {
-        const s = document.createElement("script");
-        s.src = src;
-        s.onload = resolve;
-        s.onerror = reject;
-        document.head.appendChild(s);
-      });
-    }
-
-    const CDN_BASE = "https://cdnjs.cloudflare." + "com/ajax/libs/";
+    const loadScript = src => new Promise((res, rej) => {
+      const s = document.createElement("script");
+      s.src = src; s.onload = res; s.onerror = rej; document.head.appendChild(s);
+    });
+    const CDN = "https://cloudflare.com";
     const libsReady = Promise.all([
-      loadScript(CDN_BASE + "html5-qrcode/2.3.8/html5-qrcode.min.js"),
-      loadScript(CDN_BASE + "pdf.js/3.11.174/pdf.min.js")
+      loadScript(CDN + "html5-qrcode/2.3.8/html5-qrcode.min.js"),
+      loadScript(CDN + "pdf.js/3.11.174/pdf.min.js")
     ]).then(() => {
-      if (typeof pdfjsLib !== "undefined") {
-        pdfjsLib.GlobalWorkerOptions.workerSrc = CDN_BASE + "pdf.js/3.11.174/pdf.worker.min.js";
-      }
+      if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = CDN + "pdf.js/3.11.174/pdf.worker.min.js";
     });
 
-    const STORAGE_KEY = "google_script_receipt_url";
-    const setupBox = document.getElementById("setup-box");
-    const scannerBox = document.getElementById("scanner-box");
-    const urlInput = document.getElementById("script-url-input");
-    const statusEl = document.getElementById("status");
-    const startBtn = document.getElementById("start-btn");
-
-    let html5QrCode;
-    let isCameraRunning = false;
-    let isProcessing = false;
+    const KEY = "google_script_receipt_url", $ = id => document.getElementById(id);
+    let qrInst, camOn = false, busy = false;
 
     function init() {
-      const savedUrl = localStorage.getItem(STORAGE_KEY);
-      if (savedUrl && savedUrl.startsWith("https://")) {
-        setupBox.classList.add("hidden");
-        scannerBox.classList.remove("hidden");
-      } else {
-        setupBox.classList.remove("hidden");
-        scannerBox.classList.add("hidden");
-      }
+      const url = localStorage.getItem(KEY);
+      $("setup-box").classList.toggle("hidden", !!(url && url.startsWith("https://")));
+      $("scanner-box").classList.toggle("hidden", !(url && url.startsWith("https://")));
     }
-
     function saveUrl() {
-      const val = urlInput.value.trim();
-      if (!val.startsWith("https://") || !val.includes("google")) {
-        alert("Вставьте ссылку веб-приложения Google Apps Script");
-        return;
-      }
-      localStorage.setItem(STORAGE_KEY, val);
-      init();
+      const val = $("script-url-input").value.trim();
+      if (!val.startsWith("https://") || !val.includes("google")) return alert("Вставьте ссылку Google Apps Script");
+      localStorage.setItem(KEY, val); init();
     }
-
     function resetUrl() {
-      if (confirm("Сбросить сохраненную ссылку на Google Таблицу?")) {
-        localStorage.removeItem(STORAGE_KEY);
-        urlInput.value = "";
-        init();
-      }
+      if (confirm("Сбросить ссылку?")) { localStorage.removeItem(KEY); $("script-url-input").value = ""; init(); }
     }
-
-    function getQrInstance() {
-      if (!html5QrCode) {
-        html5QrCode = new Html5Qrcode("reader");
-      }
-      return html5QrCode;
-    }
+    const getQr = () => qrInst || (qrInst = new Html5Qrcode("reader"));
 
     async function startScanner() {
-      await libsReady;
-      statusEl.className = "loading";
-      statusEl.innerText = "Запрашиваю доступ к камере...";
-      startBtn.style.display = "none";
-
-      const qr = getQrInstance();
-      qr.start(
-        { facingMode: "environment" },
-        { fps: 10, qrbox: { width: 250, height: 250 } },
-        onScanSuccess
-      ).then(() => {
-        isCameraRunning = true;
-        statusEl.className = "";
-        statusEl.innerText = "Наведите камеру на QR-код чека";
-      }).catch(err => {
-        startBtn.style.display = "block";
-        statusEl.className = "error";
-        statusEl.innerText = "Не удалось включить камеру: " + err;
-      });
+      try { await libsReady; } catch (e) { return setStatus("error", "Ошибка загрузки библиотек"); }
+      setStatus("loading", "Запрашиваю доступ к камере..."); $("start-btn").style.display = "none";
+      getQr().start({ facingMode: "environment" }, { fps: 10, qrbox: { width: 250, height: 250 } }, onScanSuccess)
+        .then(() => { camOn = true; setStatus("", "Наведите камеру на QR-код чека"); })
+        .catch(err => { $("start-btn").style.display = "block"; setStatus("error", "Ошибка камеры: " + err); });
     }
 
-    async function handleFileUpload(event) {
-      const file = event.target.files[0];
-      if (!file) return;
-
-      await libsReady;
-
-      if (isCameraRunning && html5QrCode) {
-        try {
-          await html5QrCode.stop();
-          isCameraRunning = false;
-          startBtn.style.display = "block";
-        } catch (e) {}
-      }
-
-      statusEl.className = "loading";
-      statusEl.innerText = "Ищу QR-код в файле...";
-
+    async function handleFileUpload(e) {
+      const file = e.target.files[0]; if (!file) return;
+      try { await libsReady; } catch (e) { return setStatus("error", "Ошибка загрузки библиотек"); }
+      if (camOn && qrInst) { try { await qrInst.stop(); camOn = false; $("start-btn").style.display = "block"; } catch (err) {} }
+      setStatus("loading", "Ищу QR-код в файле...");
       try {
-        let baseCanvas;
-        if (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")) {
-          baseCanvas = await pdfToCanvas(file);
-        } else {
-          baseCanvas = await imageToCanvas(file);
-        }
-
-        const qr = getQrInstance();
-        const decodedText = await scanCanvasSmart(qr, baseCanvas);
-        
-        isProcessing = false;
-        onScanSuccess(decodedText);
-
+        const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+        const canvas = isPdf ? await pdfToCanvas(file) : await imgToCanvas(file);
+        const text = await scanSmart(getQr(), canvas);
+        busy = false; onScanSuccess(text);
       } catch (err) {
-        statusEl.className = "error";
-        statusEl.innerText = "QR-код не найден. Попробуйте приблизить или обрезать скриншот так, чтобы QR-код был крупнее.";
-      } finally {
-        event.target.value = "";
-      }
+        setStatus("error", "QR-код не найден. Попробуйте обрезать фото ближе к коду.");
+      } finally { e.target.value = ""; }
     }
 
-    // Умный поиск QR-кода по зонам (сначала низ длинного скриншота, потом весь файл)
-    async function scanCanvasSmart(qr, canvas) {
-      const w = canvas.width;
-      const h = canvas.height;
-      const zones = [];
-
-      // Если картинка вытянутая (скриншот экрана), сначала вырезаем нижнюю треть с увеличением
+    async function scanSmart(qr, c) {
+      const w = c.width, h = c.height, zones = [];
       if (h > w * 1.3) {
-        zones.push({ x: 0, y: Math.floor(h * 0.65), w: w, h: Math.floor(h * 0.35), scale: 2 });
-        zones.push({ x: 0, y: Math.floor(h * 0.35), w: w, h: Math.floor(h * 0.4), scale: 2 });
+        zones.push({ x: 0, y: Math.floor(h * 0.65), w, h: Math.floor(h * 0.35), s: 2 });
+        zones.push({ x: 0, y: Math.floor(h * 0.35), w, h: Math.floor(h * 0.4), s: 2 });
       }
-      // Весь файл целиком
-      zones.push({ x: 0, y: 0, w: w, h: h, scale: 1 });
-
+      zones.push({ x: 0, y: 0, w, h, s: 1 });
       for (const z of zones) {
-        const cropCanvas = document.createElement("canvas");
-        cropCanvas.width = z.w * z.scale;
-        cropCanvas.height = z.h * z.scale;
-        const ctx = cropCanvas.getContext("2d");
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(0, 0, cropCanvas.width, cropCanvas.height);
-        ctx.drawImage(canvas, z.x, z.y, z.w, z.h, 0, 0, cropCanvas.width, cropCanvas.height);
-
-        const blob = await new Promise(res => cropCanvas.toBlob(res, "image/png"));
-        const testFile = new File([blob], "crop.png", { type: "image/png" });
-
-        try {
-          const text = await qr.scanFile(testFile, false);
-          if (text) return text;
-        } catch (e) {
-          // Продолжаем проверять следующую зону
-        }
+        const crop = document.createElement("canvas");
+        crop.width = z.w * z.s; crop.height = z.h * z.s;
+        const ctx = crop.getContext("2d");
+        ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, crop.width, crop.height);
+        ctx.drawImage(c, z.x, z.y, z.w, z.h, 0, 0, crop.width, crop.height);
+        const blob = await new Promise(r => crop.toBlob(r, "image/png"));
+        try { const txt = await qr.scanFile(new File([blob], "c.png", { type: "image/png" }), false); if (txt) return txt; } catch (e) {}
       }
-      throw new Error("QR not found");
+      throw new Error("not found");
     }
 
-    function imageToCanvas(file) {
-      return new Promise((resolve, reject) => {
-        const img = new Image();
-        img.onload = () => {
-          const canvas = document.createElement("canvas");
-          canvas.width = img.width;
-          canvas.height = img.height;
-          canvas.getContext("2d").drawImage(img, 0, 0);
-          URL.revokeObjectURL(img.src);
-          resolve(canvas);
-        };
-        img.onerror = reject;
-        img.src = URL.createObjectURL(file);
-      });
+    const imgToCanvas = file => new Promise((res, rej) => {
+      const img = new Image();
+      img.onload = () => {
+        const c = document.createElement("canvas"); c.width = img.width; c.height = img.height;
+        c.getContext("2d").drawImage(img, 0, 0); URL.revokeObjectURL(img.src); res(c);
+      };
+      img.onerror = rej; img.src = URL.createObjectURL(file);
+    });
+
+    async function pdfToCanvas(file) {
+      const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+      const page = await pdf.getPage(1), vp = page.getViewport({ scale: 2.5 });
+      const c = document.createElement("canvas"); c.width = vp.width; c.height = vp.height;
+      await page.render({ canvasContext: c.getContext("2d"), viewport: vp }).promise;
+      return c;
     }
 
-    async function pdfToCanvas(pdfFile) {
-      const arrayBuffer = await pdfFile.arrayBuffer();
-      const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-      const page = await pdf.getPage(1);
-      const viewport = page.getViewport({ scale: 2.5 });
-      const canvas = document.createElement("canvas");
-      canvas.width = viewport.width;
-      canvas.height = viewport.height;
-      await page.render({ canvasContext: canvas.getContext("2d"), viewport: viewport }).promise;
-      return canvas;
+    function onScanSuccess(qrText) {
+      if (busy) return; busy = true;
+      setStatus("loading", "Чек считан. Проверяю и загружаю товары...");
+      fetch(localStorage.getItem(KEY), {
+        method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({ qr: qrText })
+      })
+      .then(r => r.json())
+      .then(d => {
+        if (d.status === "ok") setStatus("success", `Готово! ${d.shop}: добавлено ${d.count} поз. на ${d.total} ₽`);
+        else if (d.status === "duplicate") setStatus("warning", "⚠️ " + d.message);
+        else setStatus("error", "Ошибка: " + d.message);
+      })
+      .catch(e => setStatus("error", "Ошибка сети: " + e))
+      .finally(() => setTimeout(() => { busy = false; }, 3000));
     }
 
-    function onScanSuccess(decodedText) {
-      if (isProcessing) return;
-      isProcessing = true;
+    function setStatus(cls, txt) { const el = $("status"); el.className = cls; el.innerText = txt; }
+    init();
+  </script>
+</body>
+</html>
 
-      const scriptUrl = localStorage.getItem(STORAGE_KEY);
-      statusEl.className = "loading";
-      statusEl.innerText = "Чек считан. Проверяю и загружаю товары...";
-
-      fetch(scriptUrl, {
-        method: "POST",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({ qr: decodedText })
-      })
-      .then(res => res.json())
-      .then(data => {
-        if (data.status === "ok") {
-          statusEl.className = "success";
-          statusEl.innerText = `Готово! ${data.shop}: добавлено ${data.count} поз. на ${data.total} ₽`;
-        } else if (data.status === "duplicate") {
-          statusEl.className = "warning";
-          statusEl.innerText = "⚠️ " + data.message;
-        } else {
-          statusEl.className = "error";
-          statusEl.innerText = "Ошибка: " + data.message;
-        }
-      })
-      .catch(err => {
-        statusEl.className = "error";
-        statusEl.innerText = "Ошибка сети: " + err;
-      })
-      .finally(() => {
-        setTimeout(() => { isProcessing = false; }, 3000);
